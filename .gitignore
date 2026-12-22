@@ -19,3 +19,7 @@ llms.txt
 .Rhistory
 .RData
 .Rproj.user/
+
+# Archive rebuild is derived; only the historical baseline is tracked.
+_targets_archive/
+data/rebuilt.doltlite
