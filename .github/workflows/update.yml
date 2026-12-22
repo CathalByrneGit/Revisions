@@ -6,6 +6,14 @@ on:
   schedule:
     - cron: "23 11,15 * * 1-5"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'R/**'
+      - '_targets.R'
+      - 'tables.yml'
+      - 'data/archive/**'
+      - 'tests/**'
+      - '.github/workflows/update.yml'
   push:
     branches: [main]
     paths:
@@ -52,11 +60,72 @@ jobs:
             github::CathalByrneGit/doltliter
             github::CathalByrneGit/tardoc
 
+      - name: Capture raw versions
+        id: capture
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: Rscript {0}
+        run: |
+          source('R/pxstat.R')
+          source('R/archive.R')
+          capture_archive()
+
+      # Commit raw archives first, even if a partial capture failed. If the
+      # push fails, retain raw downloads as a short-lived recovery copy.
+      - name: Commit immutable raw releases
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        run: |
+          git config user.name revisions-bot
+          git config user.email revisions-bot@users.noreply.github.com
+          if [[ -d data/archive ]]; then git add -- data/archive; fi
+          if ! git diff --cached --quiet -- data/archive; then
+            git commit -m 'Archive newly observed CSO releases'
+            git push origin HEAD:main
+          fi
+
+      - name: Preserve raw recovery copy on capture or push failure
+        if: ${{ failure() && steps.capture.outcome != 'skipped' && steps.capture.outcome != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: revisions-raw-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: data/raw/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Test
         run: Rscript -e 'testthat::test_dir("tests/testthat", reporter = "summary", stop_on_failure = TRUE)'
 
-      - name: Fetch tables and record new releases
-        run: Rscript -e 'targets::tar_make()'
+      - name: Rebuild history and site from the immutable archive
+        id: rebuild
+        env:
+          REVISIONS_ARCHIVE: '1'
+          REVISIONS_DOLT: data/rebuilt.doltlite
+        run: |
+          sha256sum data/cso.doltlite > /tmp/revisions-seed.sha256
+          Rscript -e 'targets::tar_make()'
+          sha256sum -c /tmp/revisions-seed.sha256
+
+      - name: Check recovered release tags
+        if: github.event_name == 'pull_request'
+        run: |
+          Rscript -e '
+            db <- DBI::dbConnect(RSQLite::SQLite(), "site/revisions.db")
+            r <- DBI::dbReadTable(db, "releases")
+            source("R/archive.R")
+            expected <- c(HPM09 = "20261216T110000Z", CPM24 = "20261210T110000Z", ADM01 = "20261218T110000Z")
+            for (id in names(expected)) stopifnot(any(vapply(sub("~.*$", "", r$release[r$table_id == id]), archive_stamp, "") == expected[[id]]))
+            DBI::dbDisconnect(db)
+          '
+
+      - name: Preserve derived history on rebuild failure
+        if: ${{ failure() && steps.rebuild.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: revisions-derived-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            data/rebuilt.doltlite
+            data/raw/*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Report each table
         run: |
@@ -74,6 +143,9 @@ jobs:
       # Pipeline documentation, generated from _targets.R, the roxygen comments
       # in R/ and the hand-written notes in tardoc/notes/. Published at /docs/.
       - name: Document the pipeline with tardoc
+        env:
+          REVISIONS_ARCHIVE: '1'
+          REVISIONS_DOLT: data/rebuilt.doltlite
         run: |
           tardoc::document_targets(
             pkg_name = "Revisions",
@@ -89,27 +161,13 @@ jobs:
           file.copy("tardoc/viewer.html", "site/docs/index.html", overwrite = TRUE)
         shell: Rscript {0}
 
-      - name: Commit the DoltLite history
-        run: |
-          if [ -n "$(git status --porcelain data/cso.doltlite)" ]; then
-            git config user.name "revisions-bot"
-            git config user.email "revisions-bot@users.noreply.github.com"
-            git add data/cso.doltlite
-            msg=$(Rscript -e 's <- targets::tar_read(snapshot); s <- s[s$status == "committed", ]; cat(paste(s$tag, collapse = ", "))')
-            git commit -m "Record CSO releases: ${msg:-no new releases}"
-            # main may have moved while the pipeline ran; only the bot touches
-            # the DoltLite file, so rebasing onto it is safe.
-            git pull --rebase origin main
-            git push
-          else
-            echo "No new releases."
-          fi
-
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: site
 
   deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: update
     runs-on: ubuntu-latest
     environment:
