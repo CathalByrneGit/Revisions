@@ -150,7 +150,10 @@ rebuild_archive_history <- function(baseline, paths, db = dolt_path()) {
       return(data.frame(table_id = entry$id, release = release, tag = release_tag(entry$id, release),
                         status = "already recorded", head = NA_character_))
     }
-    commit_release(saved$parsed, db)
+    captured_at <- format(as.POSIXct(entry$captured, format = "%Y%m%dT%H%M%SZ", tz = "UTC"),
+                          "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+    if (is.na(captured_at)) stop("Invalid capture time: ", entry$path)
+    commit_release(saved$parsed, db, fetched_at = captured_at)
   })
   out <- do.call(rbind, results)
   if (!file.exists(db)) stop("Derived DoltLite file missing")

@@ -24,16 +24,19 @@ on:
       - ".github/workflows/update.yml"
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: update
+  group: update-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
   update:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     env:
       LANG: C.UTF-8
@@ -104,18 +107,6 @@ jobs:
           Rscript -e 'targets::tar_make()'
           sha256sum -c /tmp/revisions-seed.sha256
 
-      - name: Check recovered release tags
-        if: github.event_name == 'pull_request'
-        run: |
-          Rscript -e '
-            db <- DBI::dbConnect(RSQLite::SQLite(), "site/revisions.db")
-            r <- DBI::dbReadTable(db, "releases")
-            source("R/archive.R")
-            expected <- c(HPM09 = "20261216T110000Z", CPM24 = "20261210T110000Z", ADM01 = "20261218T110000Z")
-            for (id in names(expected)) stopifnot(any(vapply(sub("~.*$", "", r$release[r$table_id == id]), archive_stamp, "") == expected[[id]]))
-            DBI::dbDisconnect(db)
-          '
-
       - name: Preserve derived history on rebuild failure
         if: ${{ failure() && steps.rebuild.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
@@ -166,7 +157,105 @@ jobs:
         with:
           path: site
 
+  validate:
+    # PR and non-main manual runs are offline, read-only validation only.
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      LANG: C.UTF-8
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::targets
+            any::DBI
+            any::RSQLite
+            any::jsonlite
+            any::httr2
+            any::yaml
+            any::digest
+            any::testthat
+            any::withr
+            github::CathalByrneGit/doltliter
+            github::CathalByrneGit/tardoc
+
+      - name: Test
+        run: Rscript -e 'testthat::test_dir("tests/testthat", reporter = "summary", stop_on_failure = TRUE)'
+
+      - name: Rebuild history and site from the immutable archive
+        id: rebuild
+        env:
+          REVISIONS_ARCHIVE: '1'
+          REVISIONS_DOLT: data/rebuilt.doltlite
+        run: |
+          sha256sum data/cso.doltlite > /tmp/revisions-seed.sha256
+          Rscript -e 'targets::tar_make()'
+          sha256sum -c /tmp/revisions-seed.sha256
+
+      - name: Check recovered release tags
+        if: github.head_ref == 'archive-immutable-cso-releases' || github.ref_name == 'archive-immutable-cso-releases'
+        run: |
+          Rscript -e '
+            db <- DBI::dbConnect(RSQLite::SQLite(), "site/revisions.db")
+            r <- DBI::dbReadTable(db, "releases")
+            source("R/archive.R")
+            expected <- c(HPM09 = "20261216T110000Z", CPM24 = "20261210T110000Z", ADM01 = "20261218T110000Z")
+            captured <- c(HPM09 = "2026-12-22T17:46:48Z", CPM24 = "2026-12-22T17:46:49Z", ADM01 = "2026-12-22T17:46:48Z")
+            for (id in names(expected)) {
+              releases <- r[r$table_id == id, , drop = FALSE]
+              hit <- vapply(sub("~.*$", "", releases$release), archive_stamp, "") == expected[[id]]
+              stopifnot(any(hit), any(releases$fetched_at[hit] == captured[[id]]))
+            }
+            DBI::dbDisconnect(db)
+          '
+
+      - name: Report each table
+        run: |
+          Rscript -e '
+            s <- targets::tar_read(snapshot)
+            for (i in seq_len(nrow(s))) {
+              line <- sprintf("%s: %s %s", s$table_id[i], s$status[i], ifelse(is.na(s$release[i]), "", s$release[i]))
+              if (startsWith(s$status[i], "fetch failed")) cat("::warning::", line, "\n", sep = "") else cat(line, "\n")
+            }
+            db <- DBI::dbConnect(RSQLite::SQLite(), "site/revisions.db")
+            print(DBI::dbGetQuery(db, "select table_id, n_releases, n_series, n_revisions from cso_tables"))
+            cat("revisions.db:", round(file.size("site/revisions.db") / 1e6, 1), "MB\n")
+          '
+
+      # Pipeline documentation, generated from _targets.R, the roxygen comments
+      # in R/ and the hand-written notes in tardoc/notes/. Published at /docs/.
+      - name: Document the pipeline with tardoc
+        env:
+          REVISIONS_ARCHIVE: '1'
+          REVISIONS_DOLT: data/rebuilt.doltlite
+        run: |
+          tardoc::document_targets(
+            pkg_name = "Revisions",
+            pkg_desc = paste(
+              "Tracks how CSO statistics change between releases: each new",
+              "release is committed to a DoltLite database and every change",
+              "is classified as a first print, revision or removal."
+            ),
+            repo_url = paste0("https://github.com/", Sys.getenv("GITHUB_REPOSITORY"), "/blob/main/")
+          )
+          dir.create("site/docs", showWarnings = FALSE)
+          file.copy(list.files("tardoc", full.names = TRUE), "site/docs", recursive = TRUE)
+          file.copy("tardoc/viewer.html", "site/docs/index.html", overwrite = TRUE)
+        shell: Rscript {0}
+
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: update
     runs-on: ubuntu-latest
