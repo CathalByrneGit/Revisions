@@ -65,9 +65,15 @@ tables.yml ──► fetch (PxStat JSON-stat 2.0) ──► parse to series × p
 It is a [targets](https://docs.ropensci.org/targets/) pipeline, run by a
 scheduled GitHub Action on weekdays after CSO's 11:00 publication time.
 
-The DoltLite file (`data/cso.doltlite`) is committed back to this repository on
-each run that records a new release, so the git history of this repo also
-holds the full database history.
+Git retains the existing DoltLite file (`data/cso.doltlite`) as an immutable
+historical seed. New raw releases are stored as unique gzip files in
+`data/archive/<TABLE>/<release>__<observed UTC>-<SHA256>.json.gz`. The SHA-256
+is of the original JSON bytes, not of the gzip representation. The capture
+step commits these files before any parsing, rebuild or deployment. Repeated
+identical bytes are skipped; a distinct response at the same timestamp gets
+its own immutable file. A fresh copy of the seed is replayed in release and
+capture order to build `data/rebuilt.doltlite`; the seed is never rewritten.
+The derived DB and the targets cache are not committed.
 
 ## The published database
 
@@ -115,8 +121,22 @@ Requires R with `targets`, `DBI`, `RSQLite`, `jsonlite`, `httr2`, `yaml`,
 ```r
 pak::pak(c("targets", "DBI", "RSQLite", "jsonlite", "httr2", "yaml", "digest",
            "CathalByrneGit/doltliter"))
-targets::tar_make()
 ```
+
+Capture and rebuild using the same two steps as CI:
+
+```sh
+Rscript -e 'source("R/pxstat.R"); source("R/archive.R"); capture_archive()'
+REVISIONS_ARCHIVE=1 REVISIONS_DOLT=data/rebuilt.doltlite Rscript -e 'targets::tar_make(store = "_targets_archive")'
+```
+
+The first command only captures new raw versions; the second works offline.
+Verify that `data/cso.doltlite` has not changed. Commit only `data/archive/` if
+you intentionally wish to record the captures. The workflow retains raw
+recovery artifacts for 14 days if capture or push fails. Download one promptly
+and re-run the capture command with `REVISIONS_SOURCE` pointing at its raw JSON
+folder. Never treat a newer API response as an older release.
+
 
 To run without the network, point the pipeline at a directory of JSON-stat
 files. The synthetic fixtures simulate three releases (a baseline, one that
