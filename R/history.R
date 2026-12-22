@@ -1,6 +1,6 @@
 # The DoltLite history store: one commit (and one tag) per CSO release.
 
-dolt_path <- function() Sys.getenv("REVISIONS_DOLT", "data/cso.doltlite")
+dolt_path <- function() Sys.getenv("REVISIONS_DOLT", "data/rebuilt.doltlite")
 
 dolt_open <- function(db) {
   dir.create(dirname(db), recursive = TRUE, showWarnings = FALSE)
