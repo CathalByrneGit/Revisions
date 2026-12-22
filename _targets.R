@@ -16,7 +16,9 @@ tar_option_set(
 
 tar_source("R")
 
-list(
+archive_mode <- identical(Sys.getenv("REVISIONS_ARCHIVE"), "1")
+
+common <- list(
   tar_target(
     tables_file, "tables.yml",
     format = "file",
@@ -29,7 +31,15 @@ list(
   tar_target(
     table_id, tables$table_id,
     description = "PxStat matrix codes, one branch per table downstream"
-  ),
+  )
+)
+
+capture <- if (archive_mode) list(
+  tar_target(archive_inputs, c("data/cso.doltlite", archive_paths()), format = "file",
+             cue = tar_cue("always"), description = "Immutable seed and captured raw releases"),
+  tar_target(snapshot, rebuild_archive_history(archive_inputs[1L], archive_inputs[-1L]),
+             cue = tar_cue("always"), description = "Rebuild derived history in release order")
+) else list(
 
   # Always re-download; targets compares the file's content, so an unchanged
   # table stops here and nothing downstream reruns.
@@ -49,10 +59,13 @@ list(
     snapshot, commit_release(parsed, dolt_path()),
     pattern = map(parsed),
     description = "One DoltLite commit and tag per new CSO release; repeats are skipped"
-  ),
+  )
+)
 
+publication <- list(
   tar_target(
     history, read_history(dolt_path(), snapshot),
+    cue = if (archive_mode) tar_cue("always") else tar_cue(),
     description = "Every change in the DoltLite history, matched to the release that made it"
   ),
   tar_target(
@@ -68,3 +81,7 @@ list(
     description = "Datasette titles, column notes and canned queries"
   )
 )
+
+# The ordinary fixture/offline mode remains unchanged. Archive mode rebuilds
+# from the immutable seed and never fetches remotely during publication.
+c(common, capture, publication)

@@ -1,6 +1,6 @@
 # The DoltLite history store: one commit (and one tag) per CSO release.
 
-dolt_path <- function() Sys.getenv("REVISIONS_DOLT", "data/cso.doltlite")
+dolt_path <- function() Sys.getenv("REVISIONS_DOLT", "data/rebuilt.doltlite")
 
 dolt_open <- function(db) {
   dir.create(dirname(db), recursive = TRUE, showWarnings = FALSE)
@@ -50,7 +50,8 @@ release_tag <- function(table_id, release) {
 #'
 #' Idempotent: a release CSO has already published (same `updated` stamp) is
 #' skipped, which makes re-running the pipeline safe.
-commit_release <- function(parsed, db = dolt_path()) {
+commit_release <- function(parsed, db = dolt_path(),
+                           fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")) {
   if (fetch_failed(parsed)) {
     return(data.frame(table_id = parsed$table_id, release = NA_character_,
                       tag = NA_character_,
@@ -88,7 +89,7 @@ commit_release <- function(parsed, db = dolt_path()) {
     DBI::dbAppendTable(con, "periods", parsed$periods)
     DBI::dbAppendTable(con, "releases", data.frame(
       table_id = tid, release = release, title = meta$title,
-      fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+      fetched_at = fetched_at,
       tag = tag, n_series = meta$n_series, n_periods = meta$n_periods,
       n_obs = meta$n_obs
     ))
